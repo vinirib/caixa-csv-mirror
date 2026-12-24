@@ -1,12 +1,19 @@
 name: Mirror Caixa CSV
 
+# Since 2026-11-28 Caixa answers 403 to GitHub runner addresses. A CronJob in the homelab
+# (github.com/vinirib/homelab, k8s/platform/caixa-mirror) downloads the lists every 6 hours and
+# force-pushes them to the incoming branch, which starts this run.
 on:
-  schedule:
-    - cron: '17 */6 * * *'
+  push:
+    branches: [incoming]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
 
 env:
   STATES: SP
@@ -14,40 +21,33 @@ env:
 jobs:
   mirror:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - name: Download and validate
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Read and validate the incoming lists
         run: |
+          git fetch --quiet --depth=1 origin incoming
+          git log -1 --format='incoming %H %s' FETCH_HEAD
           mkdir out
           for uf in $STATES; do
             file="out/Lista_imoveis_${uf}.csv"
-            code=$(curl -sS --retry 3 --retry-delay 10 -A "caixa-csv-mirror/1.0 (github.com/vinirib/caixa-csv-mirror)" \
-              -o "$file" -w '%{http_code}' "https://venda-imoveis.caixa.gov.br/listaweb/Lista_imoveis_${uf}.csv")
+            git show "FETCH_HEAD:Lista_imoveis_${uf}.csv" > "$file" || { echo "no list for $uf"; exit 1; }
             bytes=$(wc -c < "$file")
-            echo "$uf status=$code bytes=$bytes"
-            [ "$code" = "200" ] || { echo "unexpected status for $uf"; exit 1; }
+            echo "$uf bytes=$bytes"
             [ "$bytes" -gt 20000 ] || { echo "file too small for $uf"; exit 1; }
             head -c 2000 "$file" | iconv -f windows-1252 -t utf-8 | grep -q "UF;Cidade" || { echo "unexpected content for $uf"; exit 1; }
-            [ $(wc -l < "$file") -gt 10 ] || { echo "too few rows for $uf"; exit 1; }
+            [ "$(wc -l < "$file")" -gt 10 ] || { echo "too few rows for $uf"; exit 1; }
           done
-      # Polite incremental detail fetch (see scripts/fetch_details.py). Never blocks the CSV mirror.
-      - name: Fetch property details
-        continue-on-error: true
-        timeout-minutes: 45
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          mkdir -p cache
-          for uf in $STATES; do
-            gh release download latest -p "details_${uf}.json" -D cache --clobber || echo "no cached details for $uf"
-            python3 scripts/fetch_details.py "out/Lista_imoveis_${uf}.csv" "cache/details_${uf}.json" "out/details_${uf}.json"
-          done
+      # Only the lists are replaced. details_<UF>.json is not refreshed here any more: the detail
+      # pages challenged every runner request, and those hits only fed the bot manager (README).
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest lists" --notes "Replaced every 6 hours by the Mirror Caixa CSV workflow." --latest=false
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest lists" --notes "Replaced by the Mirror Caixa CSV workflow on every push to the incoming branch." --latest=false
           gh release upload latest out/* --clobber
           gh release view latest --json assets -q '.assets[] | "\(.name) \(.size) \(.updatedAt)"'

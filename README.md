@@ -4,16 +4,20 @@ Mirrors the public per-state property lists that Caixa Econômica Federal publis
 (`https://venda-imoveis.caixa.gov.br/listaweb/Lista_imoveis_<UF>.csv`) as GitHub release assets.
 
 It exists because Caixa's bot protection blocks the datacenter address of the host that runs
-[property-filter](https://github.com/vinirib/property-filter), while GitHub runners can download the files.
-The workflow runs every 6 hours and replaces the assets of the `latest` release. A failed or suspicious download
-never replaces the previous asset.
+[property-filter](https://github.com/vinirib/property-filter).
+
+Since 2026-11-28 Caixa also answers 403 to GitHub runners, so the download moved to the homelab
+([homelab](https://github.com/vinirib/homelab), `k8s/platform/caixa-mirror`): a CronJob in OCI São Paulo fetches the
+lists every 6 hours and force-pushes them as a single commit to the `incoming` branch, using a deploy key with write
+access to this repository only. The push starts the workflow, which validates the files and replaces the assets of
+the `latest` release. A failed or suspicious list never replaces the previous asset.
 
 Files are served as downloaded (windows-1252, `;` separated):
 `https://github.com/vinirib/caixa-csv-mirror/releases/download/latest/Lista_imoveis_SP.csv`
 
 ## Property details
 
-Besides the list, the workflow publishes `details_<UF>.json`
+Besides the list, the release has `details_<UF>.json`
 (`https://github.com/vinirib/caixa-csv-mirror/releases/download/latest/details_SP.json`), keyed by property id.
 It holds what only the Caixa detail page has: registration (matrícula) number and PDF, county, registry office,
 municipal registration (inscrição imobiliária), edital, auction dates, auctioneer, payment options and expense rules.
@@ -21,7 +25,20 @@ municipal registration (inscrição imobiliária), edital, auction dates, auctio
 `scripts/fetch_details.py` fetches only new, changed (price or sale modality) or stale (7 days) ids, one request per
 second, with a cap per run, and reuses the previous JSON as cache. It identifies itself with the same user agent as the
 list download. Any redirect, HTTP error or non-detail page stops the run and keeps what was collected: it does not try
-to get past bot protection. The step is `continue-on-error`, so the list is always mirrored.
+to get past bot protection.
+
+The workflow no longer runs it. From a GitHub runner the bot manager challenged the first detail request of every run
+(one id stored per run), and those repeated challenged hits from runner addresses are the likely reason the list
+itself started answering 403 there. `details_<UF>.json` in the release stays as last published. Refresh it by hand,
+like the registration script below, and upload it with `gh release upload latest details_SP.json --clobber`.
+
+## Being a light client
+
+Caixa regenerates each list once a day (`Last-Modified` around 01:00 UTC). The bot manager (Radware, at the Azion
+edge) decides per address and by behaviour, not by address type: an OCI São Paulo VM downloads fine, while GitHub
+runners and, after a few manual retries in a row, a home connection get redirected to a challenge. So the homelab
+job makes one request per state per day, does not retry, keeps the identifying user agent, and never tries to solve
+or dodge a challenge. Avoid ad hoc downloads from the same address on top of it.
 
 ## Registration (matrícula) due diligence — local only
 
